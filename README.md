@@ -81,7 +81,10 @@ and restored for every window showing it, so a scrolled-back observer stays wher
 they were. A reader parked at `point-max` follows the new end instead, the way a
 log should. `special-mode` is entered only when the buffer is not already in it,
 and `display-buffer` runs only when no window already shows the buffer, so a
-refresh never steals or rearranges windows.
+refresh never steals or rearranges windows. Setting the Elisp variable
+`hive-vessel-suppress-popup` (to `t`, a buffer-name regexp string, or a
+predicate function receiving the buffer) skips `display-buffer` entirely while
+still updating buffer contents in the background.
 
 The Vim and Neovim autoload follows the same discipline through the one buffer
 variable it already kept: `b:hive_vessel_lines` is the content key, so a render
