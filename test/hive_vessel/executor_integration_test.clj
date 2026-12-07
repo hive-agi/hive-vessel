@@ -52,6 +52,38 @@
                                       "))"))))
       (is (= "\"diff-added\""
              (ec/eval-elisp opts "(with-current-buffer \"*hive:live*\" (goto-char (point-min)) (search-forward \"+(new)\") (format \"%s\" (get-text-property (match-beginning 0) 'face)))")))
+      (testing "hive-vessel-suppress-popup skips display-buffer while still updating buffer content"
+        ;; Install a spy on display-buffer so we observe calls even in a headless daemon.
+        (ec/eval-elisp opts
+                       "(progn (defvar hv-test--displayed nil)
+                               (advice-add 'display-buffer :before
+                                           (lambda (buf &rest _) (push (buffer-name (get-buffer buf)) hv-test--displayed)))
+                               t)")
+        (let [dispatch-panel! (fn [id text]
+                                (v/dispatch! (v/standard-registry) (ec/target opts)
+                                             [{:op :ui/show-panel :panel/id id
+                                               :doc (d/doc "Popup test" (d/para text))}]))]
+          (testing "t suppresses all panels"
+            (ec/eval-elisp opts "(progn (setq hv-test--displayed nil hive-vessel-suppress-popup t) t)")
+            (is (:ok (dispatch-panel! "olympus/tab-1" "silent-t")))
+            (is (= "nil" (ec/eval-elisp opts "hv-test--displayed")))
+            (is (= "t" (ec/eval-elisp opts "(with-current-buffer \"*hive:olympus/tab-1*\" (string-match-p \"silent-t\" (buffer-string)) t)"))))
+          (testing "regexp suppresses matching panels only"
+            (ec/eval-elisp opts "(progn (setq hv-test--displayed nil hive-vessel-suppress-popup \"^\\\\*hive:olympus/\") t)")
+            (is (:ok (dispatch-panel! "olympus/operator" "silent-re")))
+            (is (= "nil" (ec/eval-elisp opts "hv-test--displayed")))
+            (is (:ok (dispatch-panel! "other/panel" "loud-re")))
+            (is (= "(\"*hive:other/panel*\")" (ec/eval-elisp opts "hv-test--displayed"))))
+          (testing "predicate function suppresses when returning non-nil"
+            (ec/eval-elisp opts "(progn (setq hv-test--displayed nil hive-vessel-suppress-popup (lambda (b) (string-prefix-p \"*hive:olympus/\" (buffer-name b)))) t)")
+            (is (:ok (dispatch-panel! "olympus/tab-2" "silent-fn")))
+            (is (= "nil" (ec/eval-elisp opts "hv-test--displayed")))
+            (is (:ok (dispatch-panel! "other/panel-2" "loud-fn")))
+            (is (= "(\"*hive:other/panel-2*\")" (ec/eval-elisp opts "hv-test--displayed"))))
+          (testing "nil restores display-buffer"
+            (ec/eval-elisp opts "(progn (setq hv-test--displayed nil hive-vessel-suppress-popup nil) t)")
+            (is (:ok (dispatch-panel! "olympus/tab-3" "loud-nil")))
+            (is (= "(\"*hive:olympus/tab-3*\")" (ec/eval-elisp opts "hv-test--displayed"))))))
       (finally
         (try (ec/eval-elisp opts "(kill-emacs)") (catch Exception _ nil))
         (.waitFor daemon 10 TimeUnit/SECONDS)

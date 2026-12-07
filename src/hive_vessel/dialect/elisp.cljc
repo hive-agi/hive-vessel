@@ -139,6 +139,16 @@
    costs nothing and never disturbs point, scroll or window layout."
   "hive-vessel--panel-key")
 
+(def suppress-popup-var
+  "Elisp variable that suppresses `display-buffer' on panel repaints.
+   When bound and non-nil, panel buffers still update in the background without
+   popping up a window when no window already shows them:
+   - `t` suppresses every panel buffer
+   - a regexp string suppresses panel buffers whose name matches it
+   - a function is called with the buffer object; non-nil suppresses
+   Unbound or nil preserves the default pop-up behavior in a bare Emacs."
+  "hive-vessel-suppress-popup")
+
 (defn- string-hash
   "Java's String.hashCode over UTF-16 units, the same int on JVM and JS.
    `clojure.core/hash` is not: numbers hash differently per platform, so a
@@ -180,7 +190,13 @@
          " (when (window-live-p (car m))"
          " (set-window-start (car m) (min (nth 1 m) (point-max)) t)"
          " (set-window-point (car m) (if tail (point-max) (min (nth 2 m) (point-max)))))))))"
-         " (unless (or noninteractive (get-buffer-window buf t)) (display-buffer buf))"
+         " (unless (or noninteractive (get-buffer-window buf t)"
+         " (and (boundp '" suppress-popup-var ")"
+         " (let ((s " suppress-popup-var "))"
+         " (cond ((functionp s) (funcall s buf))"
+         " ((stringp s) (string-match-p s (buffer-name buf)))"
+         " (t s)))))"
+         " (display-buffer buf))"
          " (buffer-name buf))")))
 
 (defn notify-code [{:keys [message level]}]
