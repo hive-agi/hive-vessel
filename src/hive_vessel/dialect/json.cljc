@@ -99,6 +99,26 @@
 (defn send-to-terminal-message [op] (message op))
 (m/=> send-to-terminal-message [:=> [:cat s/SendToTerminal] Payload])
 
+(defn prompt-message
+  "Everything the client needs to ask: id, text, initial and trigger. The
+   reply op stays on the host. The client asks (an input box, or a button or
+   key on the trigger's panel) and posts each answer back as
+   {\"op\": \"ui/reply\", \"prompt/id\": id, \"answer\": text}, which
+   `hive-vessel.prompt/reply-message` reads."
+  [op]
+  (message (dissoc op :prompt/reply-op)))
+(m/=> prompt-message [:=> [:cat s/Prompt] Payload])
+
+(defn cancel-prompt-message [op] (message op))
+(m/=> cancel-prompt-message [:=> [:cat s/CancelPrompt] Payload])
+
+(defn take-replies-message
+  "A client that queues answers instead of posting each at once posts its
+   queue when it receives this."
+  [op]
+  (message op))
+(m/=> take-replies-message [:=> [:cat s/TakeReplies] Payload])
+
 (def Event
   "The :json/event dialect call: a custom event for client-side code."
   [:map [:op [:= :json/event]] [:event s/NonBlank] [:data {:optional true} :any]])
@@ -122,5 +142,8 @@
      (t :ui/close-panel (fn [o _] (close-panel-message o)))
      (t :ui/open-file (fn [o _] (open-file-message o)))
      (t :ui/send-to-terminal (fn [o _] (send-to-terminal-message o)))
+     (t :ui/prompt (fn [o _] (prompt-message o)))
+     (t :ui/cancel-prompt (fn [o _] (cancel-prompt-message o)))
+     (t :ui/take-replies (fn [o _] (take-replies-message o)))
      (assoc (t :json/event (fn [o _] (event-message o)))
             :translator/accepts [:map [:event [:string {:min 1}]]])]))

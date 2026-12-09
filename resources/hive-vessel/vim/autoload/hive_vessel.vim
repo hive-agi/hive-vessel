@@ -208,6 +208,110 @@ function! hive_vessel#send_to_terminal(name, text) abort
   return 1
 endfunction
 
+" --- Input: :ui/prompt, :ui/cancel-prompt, :ui/take-replies -----------------
+"
+" Nothing here reads input inside the channel call that delivered it: a
+" prompt is asked from a zero-delay timer, or from the key it binds in its
+" panel buffer. Answers queue in s:replies until hive drains them with
+" hive_vessel#take_replies(), whose return value is the channel reply.
+
+let s:replies = get(s:, 'replies', [])
+let s:prompts = get(s:, 'prompts', {})
+let s:prompt_seq = get(s:, 'prompt_seq', 0)
+
+function! s:ask(id) abort
+  let l:p = get(s:prompts, a:id, {})
+  if empty(l:p)
+    return ''
+  endif
+  call inputsave()
+  let l:answer = input(l:p.text, l:p.initial)
+  call inputrestore()
+  call hive_vessel#queue_reply(a:id, l:answer)
+  return l:answer
+endfunction
+
+" Queue ANSWER to the open prompt ID, as the input line does. A plugin with
+" its own input UI calls this; an empty answer or an unknown id is dropped.
+function! hive_vessel#queue_reply(id, answer) abort
+  if a:answer ==# '' || !has_key(s:prompts, a:id)
+    return 0
+  endif
+  call add(s:replies, [a:id, a:answer])
+  if !has_key(s:prompts[a:id], 'bnr')
+    call remove(s:prompts, a:id)
+  endif
+  return 1
+endfunction
+
+function! hive_vessel#ask_serial(serial) abort
+  for [l:id, l:p] in items(s:prompts)
+    if l:p.serial == a:serial
+      return s:ask(l:id)
+    endif
+  endfor
+  return ''
+endfunction
+
+" A single character as a {lhs} that maps that very character.
+function! s:lhs(key) abort
+  let l:special = {'|': '<Bar>', ' ': '<Space>', '<': '<lt>', '\': '<Bslash>'}
+  return get(l:special, a:key, a:key)
+endfunction
+
+" Map the trigger keys of BNR's prompts in the current buffer (which is BNR).
+function! hive_vessel#apply_prompt_keys() abort
+  for l:p in values(s:prompts)
+    if get(l:p, 'bnr', -1) == bufnr('%')
+      execute 'nnoremap <buffer> <silent> ' . s:lhs(l:p.key)
+            \ . ' :<C-U>call hive_vessel#ask_serial(' . l:p.serial . ')<CR>'
+    endif
+  endfor
+endfunction
+
+function! hive_vessel#prompt(id, text, initial, panel, key) abort
+  let s:prompt_seq += 1
+  let l:p = {'text': a:text, 'initial': a:initial, 'serial': s:prompt_seq}
+  if a:panel ==# ''
+    let s:prompts[a:id] = l:p
+    call timer_start(0, {-> s:ask(a:id)})
+    return a:id
+  endif
+  let l:bnr = s:panel_buffer(a:panel)
+  let l:p.bnr = l:bnr
+  let l:p.key = a:key
+  let s:prompts[a:id] = l:p
+  execute 'augroup hive_vessel_prompt_' . l:bnr
+  autocmd!
+  execute 'autocmd BufEnter <buffer=' . l:bnr . '> call hive_vessel#apply_prompt_keys()'
+  augroup END
+  for l:win in win_findbuf(l:bnr)
+    call win_execute(l:win, 'call hive_vessel#apply_prompt_keys()')
+  endfor
+  return a:id
+endfunction
+
+function! hive_vessel#cancel_prompt(id) abort
+  let l:p = get(s:prompts, a:id, {})
+  if has_key(l:p, 'bnr') && bufexists(l:p.bnr)
+    for l:win in win_findbuf(l:p.bnr)
+      call win_execute(l:win, 'silent! nunmap <buffer> ' . s:lhs(l:p.key))
+    endfor
+  endif
+  if has_key(s:prompts, a:id)
+    call remove(s:prompts, a:id)
+  endif
+  call filter(s:replies, {_, r -> r[0] !=# a:id})
+  return 1
+endfunction
+
+" Every queued answer, oldest first, as [[id, answer], ...]; the queue empties.
+function! hive_vessel#take_replies() abort
+  let l:out = s:replies
+  let s:replies = []
+  return l:out
+endfunction
+
 function! hive_vessel#panel_lines(id) abort
   let l:bnr = get(s:panels, a:id, -1)
   return l:bnr == -1 ? [] : getbufline(l:bnr, 1, '$')
