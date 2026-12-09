@@ -10,6 +10,7 @@
             [hive-vessel.doc :as d]
             [hive-vessel.executor.emacsclient :as ec]
             [hive-vessel.executor.vim-channel :as vc]
+            [hive-vessel.prompt :as p]
             [hive-vessel.wire :as wire]
             [hive-vessel.editor-wire.server :as server]
             [hive-vessel.editor-wire.executor :as executor]
@@ -89,6 +90,68 @@
         (.waitFor daemon 10 TimeUnit/SECONDS)
         (.destroyForcibly daemon)))))
 
+(deftest ^:integration emacs-asks-without-blocking-and-answers-come-back-as-ops
+  (let [socket (str "hive-vessel-prompt-" (System/currentTimeMillis))
+        daemon (.start (ProcessBuilder. ["emacs" "-Q" (str "--fg-daemon=" socket)]))
+        opts {:socket-name socket :timeout-ms 5000}
+        target (ec/target opts)
+        reg (v/standard-registry)
+        say {:op :ui/prompt :prompt/id "olympus/say" :prompt/text "Say: "
+             :prompt/reply-op {:op :olympus/say :agent-id "ling-1"}
+             :prompt/trigger {:panel/id "olympus/flow" :key "s"}}
+        once {:op :ui/prompt :prompt/id "q1" :prompt/text "Name? "
+              :prompt/reply-op {:op :demo/named}}]
+    (try
+      (loop [tries 50]
+        (when (and (pos? tries)
+                   (not (try (ec/eval-elisp opts "t") (catch Exception _ nil))))
+          (Thread/sleep 200)
+          (recur (dec tries))))
+      ;; The human: every minibuffer read answers the next queued line.
+      (ec/eval-elisp opts (str "(progn (defvar hv-test--answers nil)"
+                               " (advice-add 'read-string :override"
+                               " (lambda (&rest _) (or (pop hv-test--answers) \"\"))) t)"))
+      (is (:ok (v/dispatch! reg target [{:op :ui/show-panel :panel/id "olympus/flow"
+                                         :doc (d/doc "flow" (d/para "turn 1"))}
+                                        say]))
+          "the triggered prompt returns at once: nothing is read inside the eval")
+      (testing "the key is bound in the panel buffer, over special-mode's own keys"
+        (is (= "t" (ec/eval-elisp opts "(with-current-buffer \"*hive:olympus/flow*\" (and (functionp (local-key-binding (kbd \"s\"))) (eq (key-binding (kbd \"q\")) 'quit-window)))"))))
+      (testing "a repaint keeps the binding"
+        (is (:ok (v/dispatch! reg target {:op :ui/show-panel :panel/id "olympus/flow"
+                                          :doc (d/doc "flow" (d/para "turn 2"))})))
+        (is (= "t" (ec/eval-elisp opts "(with-current-buffer \"*hive:olympus/flow*\" (functionp (local-key-binding (kbd \"s\"))))"))))
+      (testing "pressing the key twice queues two answers; an empty answer is a cancel"
+        (ec/eval-elisp opts (str "(progn (setq hv-test--answers (list \"stop and report\" \"\" \"olá \\\"x\\\"\"))"
+                                 " (with-current-buffer \"*hive:olympus/flow*\""
+                                 " (dotimes (_ 3) (call-interactively (key-binding (kbd \"s\"))))) t)"))
+        (let [r (p/take-replies! reg target (p/ask p/empty-table say))]
+          (is (= [{:op :olympus/say :agent-id "ling-1" :prompt/id "olympus/say" :prompt/answer "stop and report"}
+                  {:op :olympus/say :agent-id "ling-1" :prompt/id "olympus/say" :prompt/answer "olá \"x\""}]
+                 (:ops r)))
+          (is (= [] (:unknown r))))
+        (is (= [] (:ops (p/take-replies! reg target (p/ask p/empty-table say)))) "the drain emptied the queue"))
+      (testing "a prompt without a trigger is asked from a timer, after the eval returned"
+        (ec/eval-elisp opts "(progn (setq hv-test--answers (list \"ana\")) t)")
+        (is (:ok (v/dispatch! reg target once)))
+        (Thread/sleep 300)
+        (is (= [{:op :demo/named :prompt/id "q1" :prompt/answer "ana"}]
+               (:ops (p/take-replies! reg target (p/ask p/empty-table once))))))
+      (testing "the reply hook sees every answer"
+        (ec/eval-elisp opts (str "(progn (defvar hv-test--hooked nil)"
+                                 " (add-hook 'hive-vessel-reply-functions (lambda (id a) (push (list id a) hv-test--hooked)))"
+                                 " (setq hv-test--answers (list \"hooked\"))"
+                                 " (with-current-buffer \"*hive:olympus/flow*\" (call-interactively (key-binding (kbd \"s\")))) t)"))
+        (is (= "((\"olympus/say\" \"hooked\"))" (ec/eval-elisp opts "hv-test--hooked"))))
+      (testing "cancel unbinds the key and drops what was queued"
+        (is (:ok (v/dispatch! reg target {:op :ui/cancel-prompt :prompt/id "olympus/say"})))
+        (is (= "nil" (ec/eval-elisp opts "(with-current-buffer \"*hive:olympus/flow*\" (functionp (local-key-binding (kbd \"s\"))))")))
+        (is (= [] (p/read-replies (first (get-in (v/dispatch! reg target {:op :ui/take-replies}) [:ok :plan/results]))))))
+      (finally
+        (try (ec/eval-elisp opts "(kill-emacs)") (catch Exception _ nil))
+        (.waitFor daemon 10 TimeUnit/SECONDS)
+        (.destroyForcibly daemon)))))
+
 (defn- vim-script
   "A headless Vim session loading the bundled plugin, running CONNECT (an Ex
    line) and sleeping until hive sets g:hive_vessel_test_done."
@@ -127,6 +190,42 @@
                  (vc/send-command! server ["call" "hive_vessel#panel_lines" ["live"]] 5000))))
         (testing "an addon's own Vim script is a dialect call away"
           (is (:ok (v/dispatch! reg target {:op :vim/ex :command "let g:hive_vessel_test_done = 1"})))))
+      (is (.waitFor vim 20 TimeUnit/SECONDS) "vim exits once told it is done")
+      (finally
+        (vc/stop! server)
+        (.destroyForcibly vim)))))
+
+(deftest ^:integration vim-binds-the-trigger-and-answers-come-back-over-the-channel
+  (let [server (vc/start!)
+        script (vim-script (str "HiveVesselConnect 127.0.0.1:" (:port server)))
+        vim (start-vim! script)
+        say {:op :ui/prompt :prompt/id "olympus/say" :prompt/text "Say: "
+             :prompt/reply-op {:op :olympus/say :agent-id "ling-1"}
+             :prompt/trigger {:panel/id "olympus/flow" :key "s"}}]
+    (try
+      (vc/await-vim! server 15000)
+      (let [target (vc/target server)
+            reg (v/standard-registry)
+            table (p/ask p/empty-table say)]
+        (is (:ok (v/dispatch! reg target [{:op :ui/show-panel :panel/id "olympus/flow"
+                                           :doc (d/doc "flow" (d/para "turn 1"))}
+                                          say])))
+        (testing "entering the panel buffer maps the key to the ask"
+          (vc/send-command! server ["ex" "execute 'buffer ' . bufnr('hive://olympus/flow')"] 5000)
+          (is (str/includes? (vc/send-command! server ["expr" "maparg('s', 'n')"] 5000) "hive_vessel#ask_serial")))
+        (testing "queued answers drain as ops, oldest first; an unknown id is dropped in Vim"
+          (vc/send-command! server ["call" "hive_vessel#queue_reply" ["olympus/say" "stop and report"]] 5000)
+          (vc/send-command! server ["call" "hive_vessel#queue_reply" ["olympus/say" ""]] 5000)
+          (vc/send-command! server ["call" "hive_vessel#queue_reply" ["forged" "x"]] 5000)
+          (vc/send-command! server ["call" "hive_vessel#queue_reply" ["olympus/say" "olá"]] 5000)
+          (is (= [{:op :olympus/say :agent-id "ling-1" :prompt/id "olympus/say" :prompt/answer "stop and report"}
+                  {:op :olympus/say :agent-id "ling-1" :prompt/id "olympus/say" :prompt/answer "olá"}]
+                 (:ops (p/take-replies! reg target table))))
+          (is (= [] (:ops (p/take-replies! reg target table)))))
+        (testing "cancel unmaps the key"
+          (is (:ok (v/dispatch! reg target {:op :ui/cancel-prompt :prompt/id "olympus/say"})))
+          (is (= "" (wire/read-json (vc/send-command! server ["expr" "maparg('s', 'n')"] 5000)))))
+        (is (:ok (v/dispatch! reg target {:op :vim/ex :command "let g:hive_vessel_test_done = 1"}))))
       (is (.waitFor vim 20 TimeUnit/SECONDS) "vim exits once told it is done")
       (finally
         (vc/stop! server)

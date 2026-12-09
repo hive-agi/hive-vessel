@@ -143,13 +143,77 @@
    [:terminal NonBlank]
    [:text :string]])
 
+;; -----------------------------------------------------------------------------
+;; Input: the vessel asks the human for one line
+;; -----------------------------------------------------------------------------
+
+(def PromptKey
+  "A key in the vessel's own notation (Emacs `kbd`, a Vim {lhs}). A single
+   printable character means the same key in every vessel."
+  [:string {:min 1}])
+
+(def PromptTrigger
+  "Ask when the human presses KEY in the panel PANEL-ID, as often as they
+   press it, instead of asking once right away."
+  [:map
+   [:panel/id NonBlank]
+   [:key PromptKey]])
+
+(def Prompt
+  "Ask the human for one line of text. The ask never blocks the executor: the
+   vessel opens its input after the op has returned (a timer, or the key of
+   :prompt/trigger), queues the answer under :prompt/id, and the host drains
+   the queue with :ui/take-replies. An empty answer is a cancel and is never
+   queued.
+
+   :prompt/reply-op is the op the host runs with the answer
+   (`hive-vessel.prompt`); it stays on the host and never crosses the wire,
+   so a vessel can only answer prompts the host asked."
+  [:map
+   [:op [:= :ui/prompt]]
+   [:prompt/id NonBlank]
+   [:prompt/text :string]
+   [:prompt/reply-op Op]
+   [:prompt/initial {:optional true} :string]
+   [:prompt/trigger {:optional true} PromptTrigger]])
+
+(def CancelPrompt
+  "Withdraw the prompt PROMPT-ID: unbind its key and drop its queued answers."
+  [:map
+   [:op [:= :ui/cancel-prompt]]
+   [:prompt/id NonBlank]])
+
+(def TakeReplies
+  "Drain the vessel's queue of answers. The executor's result carries them;
+   `hive-vessel.prompt/read-replies` reads it whatever the dialect."
+  [:map
+   [:op [:= :ui/take-replies]]])
+
+(def Reply
+  "One answer: [prompt-id text]."
+  [:tuple NonBlank :string])
+
+(def output-primitives
+  "Primitives every standard dialect lowers."
+  #{:ui/notify :ui/show-panel :ui/close-panel :ui/open-file :ui/send-to-terminal})
+
+(def input-primitives
+  "Primitives lowered by every standard dialect that can ask the human:
+   :elisp, :vim-channel, :nvim-rpc and :json. A :text vessel cannot ask, so
+   these plan to {:error {:failure/reason :unsupported}} there."
+  #{:ui/prompt :ui/cancel-prompt :ui/take-replies})
+
 (def primitive-schemas
-  "The standard vocabulary. Every standard dialect lowers all of these."
+  "The standard vocabulary: `output-primitives`, lowered by every standard
+   dialect, and `input-primitives`, lowered by every dialect that can ask."
   {:ui/notify          Notify
    :ui/show-panel      ShowPanel
    :ui/close-panel     ClosePanel
    :ui/open-file       OpenFile
-   :ui/send-to-terminal SendToTerminal})
+   :ui/send-to-terminal SendToTerminal
+   :ui/prompt          Prompt
+   :ui/cancel-prompt   CancelPrompt
+   :ui/take-replies    TakeReplies})
 
 (def Primitive
   (into [:multi {:dispatch :op}]
