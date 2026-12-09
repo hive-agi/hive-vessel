@@ -226,9 +226,99 @@
        (apply str (map (fn [a] (str " '" (data-literal a))) args))
        ")"))
 
+;; =============================================================================
+;; Input: :ui/prompt, :ui/cancel-prompt, :ui/take-replies
+;; =============================================================================
+;;
+;; A prompt opened INSIDE an emacsclient eval blocks emacsclient until the
+;; human answers (measured, hive-emacs decision 20260913114044-29110ec1), so no
+;; payload here ever reads input itself. A prompt without a trigger is asked
+;; from a zero-delay timer, after the eval has returned; a triggered prompt
+;; binds its key in the panel buffer, and the key is a command the human
+;; runs. The answer is queued in `hive-vessel--replies` and handed to every
+;; function on `hive-vessel-reply-functions`; :ui/take-replies drains the
+;; queue as base64 of UTF-8 JSON, so its printed value survives any eval
+;; port's printing unchanged.
+
+(def replies-var "hive-vessel--replies")
+
+(def reply-hook-var
+  "Abnormal hook run with (PROMPT-ID ANSWER) for every answer, for a host
+   that wants a push route besides draining with :ui/take-replies."
+  "hive-vessel-reply-functions")
+
+(def ^:private prompt-prelude
+  (str "(require 'seq)"
+       " (defvar " replies-var " nil)"
+       " (defvar " reply-hook-var " nil)"
+       " (defvar hive-vessel--prompt-map nil)"
+       " (defvar hive-vessel--prompt-keys nil)"
+       " (defun hive-vessel--ask (id text initial)"
+       " (let ((answer (condition-case nil (read-string text initial) (quit nil))))"
+       " (when (and (stringp answer) (not (string= answer \"\")))"
+       " (setq " replies-var " (cons (cons id answer) " replies-var "))"
+       " (run-hook-with-args '" reply-hook-var " id answer))"
+       " answer))"))
+
+(defn- ask-form [id text initial]
+  (str "(hive-vessel--ask " (string-literal id) " " (string-literal text) " "
+       (string-literal (or initial "")) ")"))
+
+(defn prompt-code
+  "Ask now from a timer, or bind the trigger key in its panel buffer."
+  [{id :prompt/id text :prompt/text initial :prompt/initial trigger :prompt/trigger}]
+  (if-let [{panel-id :panel/id key :key} trigger]
+    (str "(progn " prompt-prelude
+         " (let ((buf (get-buffer-create " (string-literal (panel-buffer-name panel-id)) ")))"
+         " (with-current-buffer buf"
+         " (unless (derived-mode-p 'special-mode) (special-mode))"
+         " (unless (local-variable-p 'hive-vessel--prompt-map)"
+         " (set (make-local-variable 'hive-vessel--prompt-map)"
+         " (let ((m (make-sparse-keymap))) (set-keymap-parent m (current-local-map)) m))"
+         " (use-local-map hive-vessel--prompt-map))"
+         " (define-key hive-vessel--prompt-map (kbd " (string-literal key) ")"
+         " (lambda () (interactive) " (ask-form id text initial) "))"
+         " (set (make-local-variable 'hive-vessel--prompt-keys)"
+         " (cons (cons " (string-literal id) " " (string-literal key) ")"
+         " (assoc-delete-all " (string-literal id) " (copy-sequence hive-vessel--prompt-keys)))))"
+         " " (string-literal id) "))")
+    (str "(progn " prompt-prelude
+         " (run-at-time 0 nil #'hive-vessel--ask " (string-literal id) " "
+         (string-literal text) " " (string-literal (or initial "")) ")"
+         " " (string-literal id) ")")))
+
+(defn cancel-prompt-code
+  "Unbind the prompt's key in every buffer and drop its queued answers."
+  [{id :prompt/id}]
+  (str "(progn " prompt-prelude
+       " (setq " replies-var " (seq-remove (lambda (r) (equal (car r) " (string-literal id) ")) " replies-var "))"
+       " (dolist (buf (buffer-list))"
+       " (with-current-buffer buf"
+       " (let ((k (assoc " (string-literal id) " hive-vessel--prompt-keys)))"
+       " (when (and k (keymapp hive-vessel--prompt-map))"
+       " (define-key hive-vessel--prompt-map (kbd (cdr k)) nil)"
+       " (setq hive-vessel--prompt-keys (assoc-delete-all " (string-literal id)
+       " (copy-sequence hive-vessel--prompt-keys)))))))"
+       " t)"))
+
+(defn take-replies-code
+  "Drain the queue, oldest first: base64 of the UTF-8 JSON [[id, answer] ...]."
+  [_op]
+  (str "(progn " prompt-prelude
+       " (require 'json)"
+       " (let ((r (reverse " replies-var ")))"
+       " (setq " replies-var " nil)"
+       " (base64-encode-string (encode-coding-string"
+       " (json-encode (vconcat (mapcar (lambda (x) (vector (car x) (cdr x))) r)))"
+       " 'utf-8) t)))"))
+
 (def Code
   "An :elisp native payload: one self-contained form as source text."
   [:string {:min 1}])
+
+(m/=> prompt-code [:=> [:cat s/Prompt] Code])
+(m/=> cancel-prompt-code [:=> [:cat s/CancelPrompt] Code])
+(m/=> take-replies-code [:=> [:cat s/TakeReplies] Code])
 
 (def Call
   "The :elisp/call dialect call: a named function applied to quoted data."
@@ -256,5 +346,8 @@
    (lowering :ui/close-panel #(close-panel-code %))
    (lowering :ui/open-file #(open-file-code %))
    (lowering :ui/send-to-terminal #(send-to-terminal-code %))
+   (lowering :ui/prompt #(prompt-code %))
+   (lowering :ui/cancel-prompt #(cancel-prompt-code %))
+   (lowering :ui/take-replies #(take-replies-code %))
    (assoc (lowering :elisp/call #(call-code %))
           :translator/accepts [:map [:fn [:string {:min 1}]] [:args {:optional true} [:sequential :any]]])])

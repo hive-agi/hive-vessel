@@ -69,6 +69,25 @@
   (call-payload "hive_vessel#send_to_terminal" [terminal text]))
 (m/=> send-to-terminal-payload [:=> [:cat s/SendToTerminal] Call])
 
+(defn prompt-args
+  "The autoload's prompt arguments: id, text, initial, and the trigger's
+   panel and key (both empty for a prompt asked at once). Shared with the
+   :nvim-rpc dialect."
+  [{id :prompt/id text :prompt/text initial :prompt/initial trigger :prompt/trigger}]
+  [id text (or initial "") (or (:panel/id trigger) "") (or (:key trigger) "")])
+
+(defn prompt-payload [op] (call-payload "hive_vessel#prompt" (prompt-args op)))
+(m/=> prompt-payload [:=> [:cat s/Prompt] Call])
+
+(defn cancel-prompt-payload [{id :prompt/id}] (call-payload "hive_vessel#cancel_prompt" [id]))
+(m/=> cancel-prompt-payload [:=> [:cat s/CancelPrompt] Call])
+
+(defn take-replies-payload
+  "Vim answers the call with the queued [[id, answer] ...]."
+  [_op]
+  (call-payload "hive_vessel#take_replies" []))
+(m/=> take-replies-payload [:=> [:cat s/TakeReplies] Call])
+
 (def VimCall
   "The :vim/call dialect call."
   [:map [:op [:= :vim/call]] [:fn s/NonBlank] [:args {:optional true} [:sequential :any]]])
@@ -95,6 +114,9 @@
      (t :ui/close-panel #(close-panel-payload %))
      (t :ui/open-file #(open-file-payload %))
      (t :ui/send-to-terminal #(send-to-terminal-payload %))
+     (t :ui/prompt #(prompt-payload %))
+     (t :ui/cancel-prompt #(cancel-prompt-payload %))
+     (t :ui/take-replies #(take-replies-payload %))
      (assoc (t :vim/call #(call-op-payload %))
             :translator/accepts [:map [:fn [:string {:min 1}]] [:args {:optional true} [:sequential :any]]])
      (assoc (t :vim/ex #(ex-payload %))

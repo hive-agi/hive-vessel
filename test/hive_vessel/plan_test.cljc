@@ -2,7 +2,8 @@
   "The compile fold: the standard vocabulary reaches every reference vessel,
    and each extension seam (addon intent, dialect call, new dialect, override)
    works by registration alone."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.set]
+            [clojure.test :refer [deftest is testing]]
             [clojure.test.check.clojure-test :refer [defspec]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
@@ -21,9 +22,21 @@
 ;; whose size explodes combinatorially (a :ui/show-panel :doc carries the
 ;; whole open Block multi, and rose-tree shrinking fans out across every
 ;; dispatch branch). At the test.check sizes this OOMs the suite JVM.
+;; Output primitives only: every reference vessel lowers those. The input
+;; primitives (:ui/prompt ...) are lowered by every vessel that can ask, and
+;; a :text vessel answers :unsupported; hive-vessel.prompt-test covers both.
+(def OutputPrimitive
+  (into [:multi {:dispatch :op}]
+        (keep (fn [[k sch]] (when (contains? s/output-primitives k) [k sch])))
+        s/primitive-schemas))
+
 (def bounded-primitive
-  (gen/fmap (fn [[size seed]] (mg/generate s/Primitive {:size size :seed seed}))
+  (gen/fmap (fn [[size seed]] (mg/generate OutputPrimitive {:size size :seed seed}))
             (gen/tuple (gen/choose 1 12) gen/int)))
+
+(deftest the-vocabulary-is-output-plus-input
+  (is (= (set (keys s/primitive-schemas)) (into s/output-primitives s/input-primitives)))
+  (is (empty? (clojure.set/intersection s/output-primitives s/input-primitives))))
 
 (defspec every-primitive-lowers-for-every-reference-vessel 150
   (prop/for-all [op bounded-primitive

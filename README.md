@@ -53,6 +53,54 @@ A **target** is the translation-relevant part of a vessel descriptor:
 | `:ui/close-panel`     | `:panel/id`                             |
 | `:ui/open-file`       | `:file`, `:line`, `:column`             |
 | `:ui/send-to-terminal`| `:terminal`, `:text`                    |
+| `:ui/prompt`          | `:prompt/id`, `:prompt/text`, `:prompt/reply-op`, `:prompt/initial`, `:prompt/trigger` `{:panel/id :key}` |
+| `:ui/cancel-prompt`   | `:prompt/id`                            |
+| `:ui/take-replies`    | none                                    |
+
+### Asking the human for a line
+
+`:ui/prompt` asks for one line of text; `:ui/take-replies` drains the answers.
+The three input primitives are lowered by every dialect that can ask
+(`:elisp`, `:vim-channel`, `:nvim-rpc`, `:json`); a `:text` vessel cannot, and
+planning one there answers `{:error {:failure/reason :unsupported}}`, so a host
+can test `supports?` and fall back.
+
+The ask never blocks the executor. A prompt opened inside an `emacsclient
+--eval` blocks emacsclient until the human answers, so the Elisp lowering asks
+from a zero-delay timer, after the eval has returned; Vim and Neovim ask from
+`timer_start(0, ...)`. With `:prompt/trigger {:panel/id p :key k}` nothing is
+asked until the human presses `k` in panel `p`, as often as they press it: the
+key is bound in that panel's buffer. An empty answer (or `C-g`) is a cancel.
+
+Answers come back on the executor's own return path, so no new listener or
+process is needed: the vessel queues `[prompt-id answer]`, and the host
+dispatches `{:op :ui/take-replies}`, whose executor result is the queue
+(printed base64 JSON from an Elisp eval, a list from a Vim channel call or a
+Neovim request). A JSON client posts each answer on `POST /vessel/reply` as
+`{"op":"ui/reply","prompt/id":id,"answer":text}`. Emacs also runs
+`hive-vessel-reply-functions` with `(id answer)` for every answer, for a host
+that has a push route.
+
+`hive-vessel.prompt` is the host side. `:prompt/reply-op` never crosses the
+wire: the host keeps `prompt-id -> reply-op` in a table, and an answer only
+becomes an op when it names a prompt the host asked, so a vessel cannot inject
+an arbitrary op.
+
+```clojure
+(require '[hive-vessel.prompt :as p])
+
+(def ask {:op :ui/prompt :prompt/id "say" :prompt/text "Say: "
+          :prompt/reply-op {:op :olympus/say :agent-id "ling-1"}
+          :prompt/trigger {:panel/id "olympus/flow" :key "s"}})
+
+(v/dispatch! reg emacs ask)
+(def table (p/ask p/empty-table ask))
+
+;; later, on the host's own clock
+(let [{:keys [ops table unknown]} (p/take-replies! reg emacs table)]
+  ;; ops: [{:op :olympus/say :agent-id "ling-1" :prompt/id "say" :prompt/answer "..."}]
+  ...)
+```
 
 A `:doc` is a title plus blocks: `:heading`, `:para` (with `:tone`), `:fields`,
 `:list`, `:code`, `:diff` (unified text or classified lines), `:link` (file and
