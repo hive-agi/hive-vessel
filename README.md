@@ -1,5 +1,14 @@
 # hive-vessel
 
+<!-- hive-badges -->
+
+[![Clojars Project](https://img.shields.io/clojars/v/io.github.hive-agi/hive-vessel.svg)](https://clojars.org/io.github.hive-agi/hive-vessel)
+[![cljdoc](https://cljdoc.org/badge/io.github.hive-agi/hive-vessel)](https://cljdoc.org/d/io.github.hive-agi/hive-vessel/CURRENT)
+[![release](https://github.com/hive-agi/hive-vessel/actions/workflows/release.yml/badge.svg)](https://github.com/hive-agi/hive-vessel/actions/workflows/release.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+
+<!-- /hive-badges -->
+
 One action vocabulary for every place hive can show something: Emacs, Vim,
 VS Code, a custom web harness, a terminal. An addon says *what* should happen
 once; each vessel decides *how*.
